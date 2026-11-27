@@ -18,8 +18,8 @@ import urllib.parse
 
 CREDS = [("root", "root"), ("admin", "admin"), ("admin", "123456"),
          ("root", "toor"), ("user", "password"), ("test", "test"),
-         ("pi", "raspberry"), ("oracle", "oracle"), ("postgres", "postgres")]
-
+         ("pi", "raspberry"), ("oracle", "oracle"), ("postgres", "postgres"),
+         ("admin", "HoneyWatch2026!")]
 
 def ssh(host, port):
     with socket.create_connection((host, port), timeout=5) as s:

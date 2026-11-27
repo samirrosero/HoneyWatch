@@ -20,8 +20,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "data", "honeywatch.db")
 
 _db_lock = threading.Lock()          # SQLite + varios hilos: serializamos las escrituras
+_alert_lock = threading.Lock()       # protege el control de enfriamiento de alertas
 _geo_queue = queue.Queue()            # IPs pendientes de geolocalizar
 _geo_cache = {}                       # ip -> dict con datos de ubicacion
+MAX_GEO_CACHE = 5000                  # tope para que la cache no crezca sin fin
 _geo_worker_started = False
 
 SCHEMA = """
@@ -35,6 +37,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     payload      TEXT,
     username     TEXT,
     password     TEXT,
+    valida       INTEGER NOT NULL DEFAULT 0,
     country      TEXT,
     country_code TEXT,
     city         TEXT,
@@ -44,6 +47,7 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 CREATE INDEX IF NOT EXISTS idx_attempts_ts ON attempts(timestamp);
 CREATE INDEX IF NOT EXISTS idx_attempts_ip ON attempts(ip);
+CREATE INDEX IF NOT EXISTS idx_attempts_ip_ts ON attempts(ip, timestamp);
 """
 
 MAX_PAYLOAD = 4000  # caracteres maximos guardados por intento
@@ -58,6 +62,9 @@ _last_alert = {}           # ip -> momento del ultimo aviso
 def _connect():
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    # WAL permite leer mientras se escribe: el dashboard refresca cada 2 s
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     return conn
 
 
@@ -69,6 +76,10 @@ def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     with _db_lock, _connect() as conn:
         conn.executescript(SCHEMA)
+        # Migracion para bases creadas antes de existir la columna valida
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(attempts)")}
+        if "valida" not in cols:
+            conn.execute("ALTER TABLE attempts ADD COLUMN valida INTEGER NOT NULL DEFAULT 0")
     _start_geo_worker()
 
 
@@ -76,7 +87,7 @@ def init_db():
 # 2) Registrar un intento
 # ----------------------------------------------------------------------------
 def log_attempt(ip, dst_port, service, payload="", src_port=None,
-                username=None, password=None):
+                username=None, password=None, valida=0):
     """Guarda un intento de conexion y encola la IP para geolocalizarla."""
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     payload = (payload or "")[:MAX_PAYLOAD]
@@ -84,9 +95,10 @@ def log_attempt(ip, dst_port, service, payload="", src_port=None,
     with _db_lock, _connect() as conn:
         cur = conn.execute(
             """INSERT INTO attempts
-               (timestamp, ip, src_port, dst_port, service, payload, username, password)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (timestamp, ip, src_port, dst_port, service, payload, username, password),
+               (timestamp, ip, src_port, dst_port, service, payload, username, password, valida)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (timestamp, ip, src_port, dst_port, service, payload,
+             username, password, 1 if valida else 0),
         )
         attempt_id = cur.lastrowid
 
@@ -102,11 +114,16 @@ def _check_bruteforce(ip, service):
         n = conn.execute("SELECT COUNT(*) FROM attempts WHERE ip=? AND timestamp>=?",
                          (ip, since)).fetchone()[0]
 
-    if n >= BRUTE_THRESHOLD and time.time() - _last_alert.get(ip, 0) > ALERT_COOLDOWN_S:
-        _last_alert[ip] = time.time()
+    with _alert_lock:
+        disparar = (n >= BRUTE_THRESHOLD
+                    and time.time() - _last_alert.get(ip, 0) > ALERT_COOLDOWN_S)
+        if disparar:
+            _last_alert[ip] = time.time()
+
+    if disparar:
         print(f"[!] ALERTA: posible fuerza bruta desde {ip} ({n} intentos en {BRUTE_WINDOW_MIN} min)")
         alerts.notify(
-            f"🚨 HoneyWatch: posible fuerza bruta\n"
+            f"HoneyWatch: posible fuerza bruta\n"
             f"IP: {ip}\n"
             f"Intentos: {n} en el ultimo minuto\n"
             f"Ultimo servicio: {service}\n"
@@ -131,6 +148,7 @@ def get_stats(minutes=30):
     with _connect() as conn:
         total = conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
         unique_ips = conn.execute("SELECT COUNT(DISTINCT ip) FROM attempts").fetchone()[0]
+        validas = conn.execute("SELECT COUNT(*) FROM attempts WHERE valida=1").fetchone()[0]
 
         by_service = conn.execute(
             "SELECT service, COUNT(*) AS c FROM attempts GROUP BY service ORDER BY c DESC"
@@ -177,6 +195,7 @@ def get_stats(minutes=30):
     return {
         "total": total,
         "unique_ips": unique_ips,
+        "validas": validas,
         "last_minute": last_minute,
         "by_service": [dict(r) for r in by_service],
         "by_country": [dict(r) for r in by_country],
@@ -228,6 +247,8 @@ def geolocate(ip):
         except Exception:
             return info  # sin internet: no lo cacheamos para reintentar luego
 
+    if len(_geo_cache) > MAX_GEO_CACHE:
+        _geo_cache.clear()
     _geo_cache[ip] = info
     return info
 
@@ -248,7 +269,7 @@ def _geo_worker():
             print(f"[logger] Error guardando geolocalizacion: {e}")
         # ip-api.com permite 45 consultas/minuto en el plan gratis
         if not _is_private(ip):
-            threading.Event().wait(1.5)
+            time.sleep(1.5)
 
 
 def _start_geo_worker():

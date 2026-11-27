@@ -1,0 +1,1 @@
+<?xml version="1.0"?><methodCall><methodName>wp.getUsersBlogs</methodName><params><param><value><array><data><value><string>admin</string></value><value><string>HoneyWatch2026!</string></value></data></array></value></param></params></methodCall>

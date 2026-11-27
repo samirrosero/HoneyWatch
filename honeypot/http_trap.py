@@ -13,8 +13,9 @@ donde conviven varias aplicaciones:
    Herramienta de administracion de bases de datos MySQL. Muy buscada por los
    bots porque muchos servidores la dejan con credenciales por defecto.
 
-Ambas capturan el usuario y la contrasena y siempre responden "acceso denegado".
-Tambien se registra la ruta pedida (revela que rutas rastrean los bots).
+Ambas capturan el usuario y la contrasena. Por defecto responden "acceso
+denegado"; si la credencial coincide con el señuelo de base_trap.ACEPTADAS,
+responden como si hubieran entrado, para poder demostrar la cadena completa.
 """
 
 import html
@@ -22,7 +23,7 @@ import ipaddress
 import re
 from urllib.parse import parse_qs, quote, urlsplit
 
-from honeypot.base_trap import BaseTrap, to_text
+from honeypot.base_trap import ACEPTADAS, BaseTrap, to_text
 
 SERVER_HEADER = "Apache/2.4.41 (Ubuntu)"
 POWERED_BY = "PHP/7.4.3"
@@ -65,6 +66,20 @@ button:hover{background:#59648f}
 </form></div>
 <div id="footer">phpMyAdmin 5.2.1 &mdash; Apache/2.4.41 (Ubuntu)</div>
 </div></body></html>"""
+
+# Pagina que se muestra si la credencial coincide con el señuelo
+PMA_PANEL = """<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>phpMyAdmin</title>
+<style>body{font-family:"Segoe UI",sans-serif;background:#f0f2f5;margin:0}
+#barra{background:#6c78af;color:#fff;padding:12px 20px;font-size:14px}
+#cuerpo{padding:28px}#cuerpo h1{font-size:20px;color:#262626}
+table{border-collapse:collapse;margin-top:14px}td,th{border:1px solid #ccc;padding:6px 12px;font-size:13px}</style>
+</head><body><div id="barra">phpMyAdmin &mdash; servidor: 127.0.0.1</div>
+<div id="cuerpo"><h1>Servidor de bases de datos</h1>
+<table><tr><th>Base</th><th>Tablas</th><th>Cotejamiento</th></tr>
+<tr><td>wordpress</td><td>12</td><td>utf8mb4_general_ci</td></tr>
+<tr><td>information_schema</td><td>79</td><td>utf8_general_ci</td></tr></table>
+<p>Sesion falsa: detras no hay MySQL real.</p></div></body></html>"""
 
 # ----------------------------------------------------------------------------
 # Pagina de login de WordPress 6.x (recreada con CSS, sin imagenes)
@@ -115,6 +130,20 @@ body{background:#f0f0f1;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",
 </div>
 <div class="language-switcher">Espa&ntilde;ol</div>
 </body></html>"""
+
+# Escritorio falso: se muestra cuando la credencial coincide con el señuelo
+PANEL_PAGE = """<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<title>Escritorio &lsaquo; Mi blog &#8212; WordPress</title>
+<style>body{font-family:-apple-system,"Segoe UI",sans-serif;background:#f0f0f1;margin:0;color:#3c434a}
+#barra{background:#1d2327;color:#f0f0f1;padding:12px 20px;font-size:14px}
+#barra span{color:#72aee6}#cuerpo{padding:30px}#cuerpo h1{font-size:23px;font-weight:400;color:#1d2327}
+.caja{background:#fff;border:1px solid #c3c4c7;padding:16px;max-width:420px;margin-top:18px;font-size:13px}</style>
+</head><body><div id="barra"><span>Mi blog</span> &mdash; Escritorio</div>
+<div id="cuerpo"><h1>Escritorio</h1>
+<div class="caja"><strong>De un vistazo</strong><p>12 entradas &middot; 3 paginas &middot; 1 comentario</p></div>
+<div class="caja">Sesion falsa: detras no hay WordPress real.</div>
+</div></body></html>"""
 
 XMLRPC_FAULT = """<?xml version="1.0" encoding="UTF-8"?>
 <methodResponse>
@@ -187,24 +216,29 @@ class HTTPTrap(BaseTrap):
 
             if WP_PATTERN.search(path):
                 result["service"] = "WordPress"
-                summary = self._wordpress(conn, method, path, body, result)
+                summary = self._wordpress(conn, method, path, body, headers, result)
             else:
-                self._phpmyadmin(conn, method, body, result)
+                self._phpmyadmin(conn, method, body, headers, result)
         finally:
             result["payload"] = summary + to_text(raw)
 
     # ------------------------------------------------------------------
     # phpMyAdmin
     # ------------------------------------------------------------------
-    def _phpmyadmin(self, conn, method, body, result):
+    def _phpmyadmin(self, conn, method, body, headers, result):
         error = ""
         if method == "POST" and body:
-            form = parse_qs(body.decode("latin-1"))
+            form = _form(body)
             user = _first(form, "pma_username", "username", "user")
             pwd = _first(form, "pma_password", "password", "pass")
             if user is not None or pwd is not None:
                 result["username"] = user
                 result["password"] = pwd
+            if (user, pwd) in ACEPTADAS:
+                result["valida"] = True
+                _send(conn, "200 OK", PMA_PANEL,
+                      extra={"Set-Cookie": "pmaUser_hw=1; path=/; HttpOnly"})
+                return
             # Mensaje de error identico al que muestra phpMyAdmin
             error = ('<div class="error">#1045 - Acceso denegado para el usuario '
                      f"'{_esc(user)}'@'localhost' (using password: "
@@ -214,11 +248,14 @@ class HTTPTrap(BaseTrap):
     # ------------------------------------------------------------------
     # WordPress
     # ------------------------------------------------------------------
-    def _wordpress(self, conn, method, path, body, result):
+    def _wordpress(self, conn, method, path, body, headers, result):
         low = path.lower()
 
-        # /wp-admin redirige al login, igual que WordPress real
+        # /wp-admin redirige al login, salvo que ya traiga la cookie del señuelo
         if "/wp-admin" in low:
+            if "wordpress_logged_in_hw=1" in headers.get("cookie", ""):
+                _send(conn, "200 OK", PANEL_PAGE)
+                return ""
             target = "/wp-login.php?redirect_to=" + quote("http://localhost" + path, safe="") + "&reauth=1"
             _send(conn, "302 Found", "", extra={"Location": target})
             return ""
@@ -234,12 +271,17 @@ class HTTPTrap(BaseTrap):
         # wp-login.php (y cualquier otra ruta de WordPress)
         error, user = "", ""
         if method == "POST" and body:
-            form = parse_qs(body.decode("latin-1"))
+            form = _form(body)
             user = _first(form, "log", "username", "user")
             pwd = _first(form, "pwd", "password", "pass")
             if user is not None or pwd is not None:
                 result["username"] = user
                 result["password"] = pwd
+            if (user, pwd) in ACEPTADAS:
+                result["valida"] = True
+                _send(conn, "200 OK", PANEL_PAGE,
+                      extra={"Set-Cookie": "wordpress_logged_in_hw=1; path=/; HttpOnly"})
+                return "[CREDENCIAL VALIDA] login aceptado"
             # Mensaje identico al de WordPress en espanol
             error = ('<div id="login_error"><strong>Error:</strong> la contrase&ntilde;a que has '
                      f'introducido para el nombre de usuario <strong>{_esc(user)}</strong> no es correcta. '
@@ -261,8 +303,13 @@ class HTTPTrap(BaseTrap):
         values = [v for v in values if not XMLRPC_METHOD.match(v)]
 
         pairs = list(zip(values[0::2], values[1::2]))
-        if pairs:
-            result["username"], result["password"] = pairs[0]
+        acertada = next((p for p in pairs if p in ACEPTADAS), None)
+        if acertada:
+                    # Si el señuelo viaja en el lote, es la credencial que interesa mostrar
+                    result["username"], result["password"] = acertada
+                    result["valida"] = True
+        elif pairs:
+                    result["username"], result["password"] = pairs[0]
 
         _send(conn, "200 OK", XMLRPC_FAULT, ctype="text/xml; charset=UTF-8")
 
@@ -289,6 +336,11 @@ def _send(conn, status, content, ctype="text/html; charset=UTF-8", extra=None):
         head += f"{k}: {v}\r\n"
     head += "Connection: close\r\n\r\n"
     conn.sendall(head.encode() + body)
+
+
+def _form(body: bytes) -> dict:
+    """Decodifica un formulario conservando los campos vacios y los acentos."""
+    return parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
 
 
 def _valid_ip(text):

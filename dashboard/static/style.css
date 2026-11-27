@@ -6,6 +6,7 @@
   --text: #e6ebf5;
   --muted: #8b98b5;
   --accent: #ff5470;
+  --ok: #2ee59d;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -23,7 +24,7 @@ h1 { margin: 0; font-size: 24px; letter-spacing: .5px; }
 header p { margin: 0; color: var(--muted); font-size: 13px; }
 
 .live { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 99px;
-  background: rgba(46,229,157,.1); color: #2ee59d; font-weight: 600; font-size: 12px; letter-spacing: 1px; }
+  background: rgba(46,229,157,.1); color: var(--ok); font-weight: 600; font-size: 12px; letter-spacing: 1px; }
 .live .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; animation: pulse 1.4s infinite; }
 .live.off { background: rgba(255,84,112,.12); color: var(--accent); }
 .live.off .dot { animation: none; }
@@ -66,7 +67,7 @@ tr.new { animation: flash 2.5s ease-out; }
 .center { text-align: center; padding: 30px; }
 .hint { font-size: 11px; text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 8px; opacity: .7; }
 .svc { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600;
-  color: var(--c); background: color-mix(in srgb, var(--c) 15%, transparent); }
+  color: var(--c); background: rgba(139,152,181,.15); background: color-mix(in srgb, var(--c) 15%, transparent); }
 .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--panel-2); font-size: 11px; font-weight: 600; }
 .tag.lan { color: #ffb020; }
 
@@ -76,3 +77,12 @@ tr.new { animation: flash 2.5s ease-out; }
 .modal-head h3 { margin: 0; font-size: 14px; }
 .modal-head button { background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; }
 pre { margin: 0; padding: 18px; overflow: auto; font: 13px/1.5 Consolas, monospace; white-space: pre-wrap; word-break: break-all; color: #c8d3ea; }
+
+/* --- Credencial válida --- */
+.kpi.ok .value { color: var(--ok); }
+.feed tbody tr.valida { background: rgba(46,229,157,.09); box-shadow: inset 3px 0 0 var(--ok); }
+.ok { color: var(--ok); font-size: 11px; font-weight: 700; letter-spacing: .3px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .live .dot, tr.new { animation: none; }
+}

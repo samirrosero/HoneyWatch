@@ -4,9 +4,16 @@ __pycache__/
 venv/
 .venv/
 
-# Datos capturados (IPs y credenciales reales de los intentos): NO subir
+# Datos capturados (IPs y credenciales reales): NO subir
 data/*.db
 data/*.db-journal
+data/*.db-wal
+data/*.db-shm
 
 # Variables de entorno (token de Telegram)
 .env
+
+# Registros
+*.log
+# Evidencia de la fase roja (IPs, salidas de Hydra)
+evidencia/

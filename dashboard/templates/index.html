@@ -24,6 +24,7 @@
 
 <section class="kpis">
   <div class="kpi"><span class="label">Intentos totales</span><span class="value" id="k-total">0</span></div>
+  <div class="kpi ok"><span class="label">Credenciales válidas</span><span class="value" id="k-validas">0</span></div>
   <div class="kpi"><span class="label">IPs únicas</span><span class="value" id="k-ips">0</span></div>
   <div class="kpi"><span class="label">Último minuto</span><span class="value" id="k-min">0</span></div>
   <div class="kpi"><span class="label">Servicio más atacado</span><span class="value small" id="k-top">—</span></div>
@@ -73,6 +74,7 @@
 
 <script>
 const COLORS = { SSH: "#ff5470", FTP: "#ffb020", HTTP: "#3ea6ff", WordPress: "#b18cff", MySQL: "#2ee59d" };
+const color = s => COLORS[s] || "#8b98b5";
 const REFRESH_MS = 2000;
 let seenIds = new Set();
 let firstLoad = true;
@@ -133,13 +135,14 @@ async function refresh() {
 
 function renderStats(s) {
   document.getElementById("k-total").textContent = s.total;
+  document.getElementById("k-validas").textContent = s.validas ?? 0;
   document.getElementById("k-ips").textContent = s.unique_ips;
   document.getElementById("k-min").textContent = s.last_minute;
   document.getElementById("k-top").textContent =
     s.by_service.length ? `${s.by_service[0].service} (${s.by_service[0].c})` : "—";
 
   document.getElementById("traps").innerHTML = s.traps.map(t =>
-    `<div class="trap ${t.active ? "on" : "off"}" style="--c:${COLORS[t.service] || "#888"}">
+    `<div class="trap ${t.active ? "on" : "off"}" style="--c:${color(t.service)}">
        <span class="tdot"></span>${esc(t.service)} <b>:${t.port}</b>
        <small>${t.active ? "activo" : "puerto ocupado"}</small></div>`).join("");
 
@@ -149,7 +152,7 @@ function renderStats(s) {
 
   services.data.labels = s.by_service.map(x => x.service);
   services.data.datasets[0].data = s.by_service.map(x => x.c);
-  services.data.datasets[0].backgroundColor = s.by_service.map(x => COLORS[x.service] || "#888");
+  services.data.datasets[0].backgroundColor = s.by_service.map(x => color(x.service));
   services.update();
 
   countries.data.labels = s.by_country.map(x => x.country);
@@ -162,7 +165,7 @@ function renderStats(s) {
 
   document.getElementById("t-creds").innerHTML = s.top_creds.map(x =>
     `<tr><td class="mono">${esc(x.username)}</td><td class="mono">${esc(x.password ?? "—")}</td>
-     <td><span class="svc" style="--c:${COLORS[x.service]}">${esc(x.service)}</span></td><td>${x.c}</td></tr>`
+     <td><span class="svc" style="--c:${color(x.service)}">${esc(x.service)}</span></td><td>${x.c}</td></tr>`
   ).join("") || '<tr><td colspan="4" class="muted">Sin credenciales aún</td></tr>';
 }
 
@@ -174,29 +177,34 @@ function renderFeed(list) {
     const isNew = !firstLoad && !seenIds.has(a.id);
     seenIds.add(a.id);
     const preview = (a.payload || "").replace(/\s+/g, " ").slice(0, 60);
-    return `<tr data-id="${a.id}" class="${isNew ? "new" : ""}">
-      <td class="mono">${esc(a.timestamp.slice(11))}</td>
+    const marca = a.valida ? ' <span class="ok">✓ válida</span>' : "";
+    return `<tr data-id="${a.id}" class="${isNew ? "new " : ""}${a.valida ? "valida" : ""}">
+      <td class="mono">${esc((a.timestamp || "").slice(11))}</td>
       <td class="mono">${esc(a.ip)}</td>
-      <td><span class="svc" style="--c:${COLORS[a.service]}">${esc(a.service)}</span></td>
+      <td><span class="svc" style="--c:${color(a.service)}">${esc(a.service)}</span></td>
       <td class="mono">${a.dst_port}</td>
       <td>${locHtml(a)}</td>
       <td class="muted">${esc(a.isp || "")}</td>
-      <td class="mono">${esc(a.username ?? "")}</td>
+      <td class="mono">${esc(a.username ?? "")}${marca}</td>
       <td class="mono payload">${esc(preview)}</td></tr>`;
   });
   document.getElementById("t-feed").innerHTML =
     rows.join("") || '<tr><td colspan="8" class="muted center">Esperando el primer ataque… prueba con nmap -sV contra esta PC</td></tr>';
   firstLoad = false;
+  // El set no puede crecer sin fin en una corrida larga
+  if (seenIds.size > 2000) seenIds = new Set([...seenIds].slice(-1000));
 }
 
 document.getElementById("t-feed").addEventListener("click", e => {
   const tr = e.target.closest("tr[data-id]");
   if (!tr) return;
   const a = attemptsById[tr.dataset.id];
+  if (!a) return;                     // la fila se redibujó entre el clic y el handler
   document.getElementById("m-title").textContent =
     `${a.service} · ${a.ip}:${a.src_port} → :${a.dst_port} · ${a.timestamp}`;
   let txt = "";
   if (a.username !== null) txt += `Usuario:    ${a.username}\nContraseña: ${a.password ?? "—"}\n\n`;
+  if (a.valida) txt = "*** CREDENCIAL VALIDA ***\n\n" + txt;
   txt += a.payload || "";
   document.getElementById("m-body").textContent = txt;   // textContent = seguro
   document.getElementById("modal").hidden = false;
@@ -204,6 +212,9 @@ document.getElementById("t-feed").addEventListener("click", e => {
 document.getElementById("m-close").onclick = () => document.getElementById("modal").hidden = true;
 document.getElementById("modal").addEventListener("click", e => {
   if (e.target.id === "modal") e.currentTarget.hidden = true;
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") document.getElementById("modal").hidden = true;
 });
 
 refresh();
